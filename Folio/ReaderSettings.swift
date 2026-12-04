@@ -101,6 +101,9 @@ final class ReaderSettings: ObservableObject {
     @Published var usesPublisherStyles: Bool { didSet { save() } }
     @Published var keepsScreenAwake: Bool { didSet { save() } }
     @Published var usesPageTurnHaptics: Bool { didSet { save() } }
+    /// On a foldable in book posture, keep contents/bookmarks/highlights open
+    /// on the second screen instead of spreading the book across both.
+    @Published var usesCompanionScreen: Bool { didSet { save() } }
 
     private let defaults = UserDefaults.standard
 
@@ -119,6 +122,7 @@ final class ReaderSettings: ObservableObject {
         usesPublisherStyles = defaults.object(forKey: Key.publisherStyles) as? Bool ?? true
         keepsScreenAwake = defaults.object(forKey: Key.keepAwake) as? Bool ?? false
         usesPageTurnHaptics = defaults.object(forKey: Key.pageTurnHaptics) as? Bool ?? true
+        usesCompanionScreen = defaults.object(forKey: Key.companionScreen) as? Bool ?? false
     }
 
     func reset() {
@@ -149,6 +153,7 @@ final class ReaderSettings: ObservableObject {
         defaults.set(usesPublisherStyles, forKey: Key.publisherStyles)
         defaults.set(keepsScreenAwake, forKey: Key.keepAwake)
         defaults.set(usesPageTurnHaptics, forKey: Key.pageTurnHaptics)
+        defaults.set(usesCompanionScreen, forKey: Key.companionScreen)
     }
 
     private enum Key {
@@ -164,6 +169,7 @@ final class ReaderSettings: ObservableObject {
         static let publisherStyles = "reader-publisher-styles"
         static let keepAwake = "reader-keep-awake"
         static let pageTurnHaptics = "reader-page-turn-haptics"
+        static let companionScreen = "reader-companion-screen"
     }
 
     var fontIdentifier: String {

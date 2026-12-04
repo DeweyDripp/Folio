@@ -3,13 +3,15 @@ import UIKit
 import PhotosUI
 
 struct AudiobooksLibraryView: View {
-    @State var audiobooks: [Audiobook]
+    @ObservedObject private var library = AudiobookLibrary.shared
     @State private var editing: Audiobook?
     @State private var deleting: Audiobook?
     @State private var shelving: Audiobook?
     @State private var searchText = ""
     @State private var filter: AudiobookFilter = .all
     @State private var showingInsights = false
+
+    private var audiobooks: [Audiobook] { library.audiobooks }
 
     private var shelves: [String] {
         Set(audiobooks.compactMap { AudiobookStore.shelf(for: $0.id) }).sorted()
@@ -94,13 +96,13 @@ struct AudiobooksLibraryView: View {
         }
         .sheet(item: $editing) { audiobook in
             AudiobookMetadataEditor(audiobook: audiobook) { updated in
-                if let index = audiobooks.firstIndex(where: { $0.id == updated.id }) { audiobooks[index] = updated; try? AudiobookStore.save(audiobooks) }
+                try? library.update(updated)
             }
         }
         .confirmationDialog("Delete Audiobook?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
-                if let audiobook = deleting, let index = audiobooks.firstIndex(where: { $0.id == audiobook.id }) {
-                    audiobooks.remove(at: index); try? AudiobookStore.save(audiobooks); AudiobookStore.removeFiles(for: audiobook)
+                if let audiobook = deleting {
+                    try? library.delete(audiobook)
                 }
                 deleting = nil
             }

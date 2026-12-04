@@ -12,10 +12,12 @@ struct AppSettingsView: View {
     @AppStorage("metadata-auto-suggest") private var metadataAutoSuggest = false
     let books: [Book]
     @State private var backupError: String?
-    @State private var backupDocument: FolioBackupDocument?
+    @State private var backupFile: FolioBackupFile?
+    @State private var showsBackupExporter = false
     @State private var showsBackupImporter = false
-    @State private var pendingBackupData: Data?
+    @State private var pendingBackupURL: URL?
     @State private var showsRestoreConfirmation = false
+    @State private var backupActivity: String?
 
     init(books: [Book] = []) { self.books = books }
 
@@ -89,15 +91,20 @@ struct AppSettingsView: View {
 
             Section("Backup") {
                 Button {
-                    do {
-                        let url = try FolioBackupService.makeBackup(books: books)
-                        backupDocument = FolioBackupDocument(data: try Data(contentsOf: url))
-                    } catch { backupError = error.localizedDescription }
+                    Task { await exportBackup() }
                 } label: {
                     Label("Export Library Backup", systemImage: "square.and.arrow.up")
                 }
+                .disabled(backupActivity != nil)
                 Button { showsBackupImporter = true } label: {
                     Label("Import Library Backup", systemImage: "square.and.arrow.down")
+                }
+                .disabled(backupActivity != nil)
+                if let backupActivity {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text(backupActivity).foregroundStyle(.secondary)
+                    }
                 }
                 Text("Includes books, metadata, reading progress, bookmarks, and highlights. Save it to Files or AirDrop it to another device.")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -125,37 +132,87 @@ struct AppSettingsView: View {
         } message: {
             Text(fontImportError ?? "Please try another font file.")
         }
-        .alert("Couldn’t Create Backup", isPresented: Binding(get: { backupError != nil }, set: { if !$0 { backupError = nil } })) {
+        .alert("Backup Problem", isPresented: Binding(get: { backupError != nil }, set: { if !$0 { backupError = nil } })) {
             Button("OK", role: .cancel) { }
         } message: { Text(backupError ?? "Please try again.") }
         .fileExporter(
-            isPresented: Binding(get: { backupDocument != nil }, set: { if !$0 { backupDocument = nil } }),
-            document: backupDocument,
-            contentType: .json,
-            defaultFilename: "Folio-Backup.json"
+            isPresented: $showsBackupExporter,
+            item: backupFile,
+            contentTypes: [.folioBackup],
+            defaultFilename: backupFile?.url.lastPathComponent ?? "Folio-Backup.foliobackup"
         ) { result in
             if case .failure(let error) = result { backupError = error.localizedDescription }
-            backupDocument = nil
+            discardBackupFile()
+        } onCancellation: {
+            discardBackupFile()
         }
-        .fileImporter(isPresented: $showsBackupImporter, allowedContentTypes: [.json]) { result in
-            do {
-                let url = try result.get()
-                guard url.startAccessingSecurityScopedResource() else { throw CocoaError(.fileReadNoPermission) }
-                defer { url.stopAccessingSecurityScopedResource() }
-                pendingBackupData = try Data(contentsOf: url)
-                showsRestoreConfirmation = true
-            } catch { backupError = error.localizedDescription }
+        .fileImporter(isPresented: $showsBackupImporter, allowedContentTypes: [.folioBackup, .json]) { result in
+            Task { await stageBackupForRestore(result) }
         }
         .confirmationDialog("Restore Folio Backup?", isPresented: $showsRestoreConfirmation, titleVisibility: .visible) {
             Button("Restore and Replace Library", role: .destructive) {
-                do { if let data = pendingBackupData { try FolioBackupService.restore(from: data) } }
-                catch { backupError = error.localizedDescription }
-                pendingBackupData = nil
+                Task { await restorePendingBackup() }
             }
-            Button("Cancel", role: .cancel) { pendingBackupData = nil }
+            Button("Cancel", role: .cancel) { discardPendingBackup() }
         } message: {
             Text("This replaces the current library metadata and reading data. Your original book files are not deleted.")
         }
+    }
+
+    private func exportBackup() async {
+        backupActivity = "Preparing backup…"
+        defer { backupActivity = nil }
+        do {
+            backupFile = FolioBackupFile(url: try await FolioBackupService.makeBackup(books: books))
+            showsBackupExporter = true
+        } catch {
+            backupError = error.localizedDescription
+        }
+    }
+
+    private func discardBackupFile() {
+        if let url = backupFile?.url { try? FileManager.default.removeItem(at: url) }
+        backupFile = nil
+    }
+
+    /// Copies the picked file into temporary storage (streamed by the file
+    /// system, not loaded into memory) so it stays readable after the
+    /// security-scoped access ends.
+    private func stageBackupForRestore(_ result: Result<URL, Error>) async {
+        backupActivity = "Reading backup…"
+        defer { backupActivity = nil }
+        do {
+            let url = try result.get()
+            let staged = FileManager.default.temporaryDirectory.appending(path: "Pending-\(UUID().uuidString)-\(url.lastPathComponent)")
+            try await Task.detached(priority: .userInitiated) {
+                let didStart = url.startAccessingSecurityScopedResource()
+                defer { if didStart { url.stopAccessingSecurityScopedResource() } }
+                try FileManager.default.copyItem(at: url, to: staged)
+            }.value
+            pendingBackupURL = staged
+            showsRestoreConfirmation = true
+        } catch {
+            backupError = error.localizedDescription
+        }
+    }
+
+    private func restorePendingBackup() async {
+        guard let url = pendingBackupURL else { return }
+        backupActivity = "Restoring backup…"
+        defer {
+            backupActivity = nil
+            discardPendingBackup()
+        }
+        do {
+            try await FolioBackupService.restore(from: url)
+        } catch {
+            backupError = error.localizedDescription
+        }
+    }
+
+    private func discardPendingBackup() {
+        if let url = pendingBackupURL { try? FileManager.default.removeItem(at: url) }
+        pendingBackupURL = nil
     }
 
     private var showsFontImportError: Binding<Bool> {

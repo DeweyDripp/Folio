@@ -10,6 +10,7 @@ struct ReaderView: View {
     var body: some View {
         GeometryReader { geometry in
             let isLandscape = geometry.size.width > geometry.size.height
+            let fold = ReaderFold.vertical(in: geometry)
 
             Group {
                 if book.bookFormat == .epub {
@@ -29,7 +30,12 @@ struct ReaderView: View {
             .toolbar(isLandscape ? .hidden : .visible, for: .navigationBar)
             .safeAreaInset(edge: .top, spacing: 0) {
                 if isLandscape {
-                    landscapeHeader
+                    landscapeHeader(fold: fold)
+                }
+            }
+            .toolbar {
+                if fold != nil, !isLandscape {
+                    ToolbarItem(placement: .topBarTrailing) { companionToggle }
                 }
             }
         }
@@ -68,7 +74,26 @@ struct ReaderView: View {
         .background(NavigationBackGestureDisabler())
     }
 
-    private var landscapeHeader: some View {
+    /// Switches between spreading the book across both screens and keeping
+    /// contents/bookmarks/highlights open on the second screen.
+    private var companionToggle: some View {
+        Button {
+            withAnimation(.snappy) {
+                settings.usesCompanionScreen.toggle()
+            }
+        } label: {
+            Image(systemName: settings.usesCompanionScreen ? "book.pages" : "sidebar.right")
+                .font(.title3.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .background(.ultraThinMaterial, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(settings.usesCompanionScreen ? "Use both screens for the book" : "Show contents on second screen")
+    }
+
+    /// On a Duo in book posture the header stays on the first screen so its
+    /// buttons never sit on the hinge.
+    private func landscapeHeader(fold: ClosedRange<CGFloat>?) -> some View {
         HStack(spacing: 14) {
             Button {
                 dismiss()
@@ -103,12 +128,18 @@ struct ReaderView: View {
 
             Spacer()
 
-            // Balances the back button so the title stays visually centered.
-            Color.clear
-                .frame(width: 44, height: 44)
+            if fold != nil {
+                companionToggle
+            } else {
+                // Balances the back button so the title stays visually centered.
+                Color.clear
+                    .frame(width: 44, height: 44)
+            }
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 8)
+        .frame(width: fold?.lowerBound)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(.clear)
     }
 }
@@ -156,6 +187,26 @@ private struct PagedReaderView: View {
     }
 
     var body: some View {
+        ReaderCompanionLayout(isEnabled: settings.usesCompanionScreen) {
+            readerColumn
+        } panel: {
+            companionPanel
+        }
+        .background(settings.theme.backgroundColor.ignoresSafeArea())
+        .preferredColorScheme(settings.theme == .dark ? .dark : .light)
+        .onAppear {
+            restoreProgressIfNeeded()
+        }
+        .onChange(of: currentPage) { _, page in
+            saveProgress(page)
+        }
+        .hingeTurnsPage(
+            isEnabled: !showsMenu && currentPage + activePageStep < book.pages.count,
+            turnForward: advanceForHinge
+        )
+    }
+
+    private var readerColumn: some View {
         GeometryReader { geometry in
             let layout = ReaderLayout.resolve(
                 pageLayout: settings.pageLayout,
@@ -171,13 +222,6 @@ private struct PagedReaderView: View {
                     pageStep: pageStep,
                     gutterWidth: layout.gutterWidth
                 )
-
-                Divider()
-
-                readerControls(pageStep: pageStep)
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 14)
-                    .background(.bar)
 
                 if settings.progressDisplay != .hidden {
                     ReaderProgressBar(title: "Book", fraction: pageProgress)
@@ -202,6 +246,7 @@ private struct PagedReaderView: View {
                     supportsPublisherStyles: false,
                     supportsHighlights: false,
                     chapters: chapters,
+                    currentChapterID: String(currentPage),
                     currentLocationTitle: "Page \(currentPage + 1)",
                     progressFraction: pageProgress,
                     isCurrentLocationBookmarked: bookmarks.containsPage(currentPage),
@@ -234,17 +279,30 @@ private struct PagedReaderView: View {
                 )
             }
         }
-        .background(settings.theme.backgroundColor)
-        .preferredColorScheme(settings.theme == .dark ? .dark : .light)
-        .onAppear {
-            restoreProgressIfNeeded()
-        }
-        .onChange(of: currentPage) { _, page in
-            saveProgress(page)
-        }
-        .hingeTurnsPage(
-            isEnabled: !showsMenu && currentPage + activePageStep < book.pages.count,
-            turnForward: advanceForHinge
+    }
+
+    private var companionPanel: some View {
+        ReaderCompanionPanel(
+            settings: settings,
+            bookmarks: bookmarks,
+            highlights: highlights,
+            supportsHighlights: false,
+            chapters: chapters,
+            currentChapterID: String(currentPage),
+            currentLocationTitle: "Page \(currentPage + 1) of \(book.pages.count)",
+            progressFraction: pageProgress,
+            isCurrentLocationBookmarked: bookmarks.containsPage(currentPage),
+            selectChapter: { chapter in
+                guard let page = Int(chapter.id) else { return }
+                go(to: page)
+            },
+            selectBookmark: { bookmark in
+                guard let page = bookmark.pageIndex else { return }
+                go(to: page)
+            },
+            toggleCurrentBookmark: { bookmarks.togglePage(currentPage) },
+            selectHighlight: { _ in },
+            editHighlight: { _ in }
         )
     }
 
@@ -298,43 +356,6 @@ private struct PagedReaderView: View {
         } else {
             PageView(text: book.pages[page], settings: settings)
         }
-    }
-
-
-    private func readerControls(pageStep: Int) -> some View {
-        HStack {
-            Button {
-                go(to: max(0, currentPage - pageStep))
-            } label: {
-                Label("Previous", systemImage: "chevron.left")
-            }
-            .disabled(currentPage == 0)
-
-            Spacer()
-
-            Text(pageLabel(pageStep: pageStep))
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(.secondary)
-
-            Spacer()
-
-            Button {
-                go(to: min(book.pages.count - 1, currentPage + pageStep))
-            } label: {
-                Label("Next", systemImage: "chevron.right")
-                    .labelStyle(.titleAndIcon)
-            }
-            .disabled(currentPage + pageStep >= book.pages.count)
-        }
-        .buttonStyle(.bordered)
-    }
-
-    private func pageLabel(pageStep: Int) -> String {
-        if pageStep == 2, currentPage + 1 < book.pages.count {
-            return "Pages \(currentPage + 1)–\(currentPage + 2) of \(book.pages.count)"
-        }
-
-        return "Page \(currentPage + 1) of \(book.pages.count)"
     }
 
 
