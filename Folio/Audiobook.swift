@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import Foundation
 
 struct AudiobookChapter: Identifiable, Codable, Hashable {
@@ -69,6 +70,26 @@ enum AudiobookStore {
         "audiobook-\(audiobookID.uuidString)-chapter-\(chapter)"
     }
 
+    static func currentChapter(for audiobookID: UUID) -> Int {
+        UserDefaults.standard.integer(forKey: "audiobook-\(audiobookID.uuidString)-current-chapter")
+    }
+
+    static func setCurrentChapter(_ chapter: Int, for audiobookID: UUID) {
+        UserDefaults.standard.set(chapter, forKey: "audiobook-\(audiobookID.uuidString)-current-chapter")
+    }
+
+    /// Removes every per-audiobook value Folio keeps in UserDefaults.
+    static func removeAllMetadata(for audiobook: Audiobook) {
+        let defaults = UserDefaults.standard
+        let prefix = "audiobook-\(audiobook.id.uuidString)-"
+        for suffix in ["current-chapter", "speed", "bookmarks", "favorite", "shelf", "last-played"] {
+            defaults.removeObject(forKey: prefix + suffix)
+        }
+        for index in audiobook.chapters.indices {
+            defaults.removeObject(forKey: positionKey(for: audiobook.id, chapter: index))
+        }
+    }
+
     static func bookmarks(for audiobookID: UUID) -> [AudiobookBookmark] {
         guard let data = UserDefaults.standard.data(forKey: "audiobook-\(audiobookID.uuidString)-bookmarks") else { return [] }
         return (try? JSONDecoder().decode([AudiobookBookmark].self, from: data)) ?? []
@@ -115,4 +136,49 @@ enum AudiobookStore {
         return try? AVAudioPlayer(contentsOf: url).duration
     }
 
+}
+
+/// The single in-memory copy of the audiobook list, shared by every screen
+/// so an edit or delete in one place is never undone by a stale copy elsewhere.
+@MainActor
+final class AudiobookLibrary: ObservableObject {
+    static let shared = AudiobookLibrary()
+
+    @Published private(set) var audiobooks: [Audiobook] = []
+    private var hasLoaded = false
+
+    private init() {}
+
+    func loadIfNeeded() {
+        guard !hasLoaded else { return }
+        hasLoaded = true
+        audiobooks = (try? AudiobookStore.load()) ?? []
+    }
+
+    func insert(_ audiobook: Audiobook) throws {
+        var updated = audiobooks
+        updated.insert(audiobook, at: 0)
+        try AudiobookStore.save(updated)
+        audiobooks = updated
+    }
+
+    func update(_ audiobook: Audiobook) throws {
+        guard let index = audiobooks.firstIndex(where: { $0.id == audiobook.id }) else { return }
+        var updated = audiobooks
+        updated[index] = audiobook
+        try AudiobookStore.save(updated)
+        audiobooks = updated
+    }
+
+    func delete(_ audiobook: Audiobook) throws {
+        let playback = AudiobookPlaybackStore.shared
+        if playback.currentPlayer?.audiobook.id == audiobook.id {
+            playback.close()
+        }
+        let updated = audiobooks.filter { $0.id != audiobook.id }
+        try AudiobookStore.save(updated)
+        audiobooks = updated
+        AudiobookStore.removeFiles(for: audiobook)
+        AudiobookStore.removeAllMetadata(for: audiobook)
+    }
 }

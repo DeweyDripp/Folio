@@ -13,6 +13,7 @@ struct ReaderMenuBar: View {
     let supportsPublisherStyles: Bool
     let supportsHighlights: Bool
     let chapters: [ReaderChapter]
+    var currentChapterID: String? = nil
     let currentLocationTitle: String
     let progressFraction: Double
     let isCurrentLocationBookmarked: Bool
@@ -132,35 +133,7 @@ struct ReaderMenuBar: View {
                     .font(.subheadline)
                 }
 
-                if bookmarks.bookmarks.isEmpty {
-                    Text("No bookmarks yet")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 8)
-                } else {
-                    ForEach(bookmarks.bookmarks) { bookmark in
-                        HStack(spacing: 8) {
-                            Button {
-                                selectBookmark(bookmark)
-                            } label: {
-                                Label(bookmark.title, systemImage: "bookmark.fill")
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-
-                            Button(role: .destructive) {
-                                bookmarks.remove(bookmark)
-                            } label: {
-                                Image(systemName: "trash")
-                                    .frame(width: 30, height: 30)
-                            }
-                            .accessibilityLabel("Delete bookmark \(bookmark.title)")
-                        }
-                        .font(.subheadline)
-                        .padding(.vertical, 4)
-                    }
-                }
+                ReaderBookmarksList(bookmarks: bookmarks, select: selectBookmark)
 
                 Divider()
                     .padding(.vertical, 6)
@@ -168,26 +141,11 @@ struct ReaderMenuBar: View {
                 Label("Contents", systemImage: "list.bullet")
                     .font(.subheadline.weight(.semibold))
 
-                if chapters.isEmpty {
-                    Text("No table of contents available")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 8)
-                } else {
-                    ForEach(chapters) { chapter in
-                        Button {
-                            selectChapter(chapter)
-                        } label: {
-                            Text(chapter.title)
-                                .font(.subheadline)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.leading, CGFloat(chapter.depth) * 16)
-                                .padding(.vertical, 7)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+                ReaderContentsList(
+                    chapters: chapters,
+                    currentChapterID: currentChapterID,
+                    select: selectChapter
+                )
             }
         }
         .frame(maxHeight: 360)
@@ -199,62 +157,11 @@ struct ReaderMenuBar: View {
                 Label("Highlights & Notes", systemImage: "highlighter")
                     .font(.subheadline.weight(.semibold))
 
-                if highlights.highlights.isEmpty {
-                    ContentUnavailableView(
-                        "No Highlights Yet",
-                        systemImage: "text.badge.plus",
-                        description: Text("Select text in the book, then choose Highlight.")
-                    )
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                } else {
-                    ForEach(highlights.highlights) { highlight in
-                        HStack(alignment: .top, spacing: 10) {
-                            RoundedRectangle(cornerRadius: 3)
-                                .fill(highlight.color.swiftUIColor)
-                                .frame(width: 5)
-
-                            Button {
-                                selectHighlight(highlight)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(highlight.text)
-                                        .font(.subheadline)
-                                        .lineLimit(3)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                                    if !highlight.note.isEmpty {
-                                        Label(highlight.note, systemImage: "note.text")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(2)
-                                    }
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-
-                            Menu {
-                                Button {
-                                    editHighlight(highlight)
-                                } label: {
-                                    Label("Edit Note", systemImage: "square.and.pencil")
-                                }
-
-                                Button(role: .destructive) {
-                                    highlights.remove(highlight)
-                                } label: {
-                                    Label("Delete", systemImage: "trash")
-                                }
-                            } label: {
-                                Image(systemName: "ellipsis")
-                                    .frame(width: 30, height: 30)
-                            }
-                            .accessibilityLabel("Actions for highlight")
-                        }
-                        .padding(.vertical, 5)
-                    }
-                }
+                ReaderHighlightsList(
+                    highlights: highlights,
+                    select: selectHighlight,
+                    edit: editHighlight
+                )
             }
         }
         .frame(maxHeight: 360)

@@ -5,6 +5,7 @@
 //  Created by Ryan Ramirez on 9/10/26.
 //
 
+import AVFoundation
 import Foundation
 import Testing
 @testable import Folio
@@ -160,6 +161,41 @@ struct FolioTests {
     }
 
     @MainActor
+    @Test func audiobookCurrentChapterSurvivesNewPlayer() throws {
+        let audiobook = try makeAudiobook(duration: 2, chapterCount: 3)
+        clearAudiobookDefaults(for: audiobook)
+        defer { cleanupAudiobook(audiobook) }
+
+        let firstPlayer = AudiobookPlayerModel(audiobook: audiobook)
+        firstPlayer.nextChapter()
+        firstPlayer.nextChapter()
+        firstPlayer.stop()
+
+        let relaunchedPlayer = AudiobookPlayerModel(audiobook: audiobook)
+        defer { relaunchedPlayer.stop() }
+        #expect(relaunchedPlayer.chapterIndex == 2)
+    }
+
+    @MainActor
+    @Test func finishingAChapterKeepsItCompleted() throws {
+        let audiobook = try makeAudiobook(duration: 2, chapterCount: 2)
+        clearAudiobookDefaults(for: audiobook)
+        defer { cleanupAudiobook(audiobook) }
+
+        let player = AudiobookPlayerModel(audiobook: audiobook)
+        defer { player.stop() }
+        // A finished AVAudioPlayer reports currentTime 0, which used to be saved over the end position.
+        let finished = try AVAudioPlayer(contentsOf: AudiobookStore.audioDirectory.appending(path: audiobook.chapters[0].fileName))
+        finished.currentTime = 0
+        player.audioPlayerDidFinishPlaying(finished, successfully: true)
+
+        #expect(player.chapterIndex == 1)
+        let savedFirstChapter = UserDefaults.standard.double(forKey: AudiobookStore.positionKey(for: audiobook.id, chapter: 0))
+        #expect(savedFirstChapter > 1.9)
+        #expect(AudiobookStore.progress(for: audiobook) > 0.45)
+    }
+
+    @MainActor
     @Test func audiobookBookmarksPersistAndCanBeJumpedTo() throws {
         let audiobook = try makeAudiobook(duration: 4)
         clearAudiobookDefaults(for: audiobook)
@@ -220,25 +256,29 @@ struct FolioTests {
         #expect(player.sleepTimerLabel == "Sleep Timer")
     }
 
-    private func makeAudiobook(duration: TimeInterval) throws -> Audiobook {
+    private func makeAudiobook(duration: TimeInterval, chapterCount: Int = 1) throws -> Audiobook {
         let audiobookID = UUID()
-        let fileName = "\(audiobookID.uuidString)-0.wav"
-        let url = AudiobookStore.audioDirectory.appending(path: fileName)
-        try silentWAVData(duration: duration).write(to: url, options: .atomic)
+        var chapters: [AudiobookChapter] = []
+        for index in 0..<chapterCount {
+            let fileName = "\(audiobookID.uuidString)-\(index).wav"
+            let url = AudiobookStore.audioDirectory.appending(path: fileName)
+            try silentWAVData(duration: duration).write(to: url, options: .atomic)
+            chapters.append(
+                AudiobookChapter(
+                    id: UUID(),
+                    title: "Chapter \(index + 1)",
+                    fileName: fileName,
+                    duration: duration,
+                    fingerprint: "fingerprint-\(audiobookID.uuidString)-\(index)"
+                )
+            )
+        }
 
         return Audiobook(
             id: audiobookID,
             title: "Test Audiobook",
             author: "Folio Tests",
-            chapters: [
-                AudiobookChapter(
-                    id: UUID(),
-                    title: "Chapter 1",
-                    fileName: fileName,
-                    duration: duration,
-                    fingerprint: "fingerprint-\(audiobookID.uuidString)"
-                )
-            ],
+            chapters: chapters,
             importedAt: Date(),
             coverData: nil
         )
@@ -250,14 +290,7 @@ struct FolioTests {
     }
 
     private func clearAudiobookDefaults(for audiobook: Audiobook) {
-        for chapterIndex in audiobook.chapters.indices {
-            UserDefaults.standard.removeObject(forKey: AudiobookStore.positionKey(for: audiobook.id, chapter: chapterIndex))
-        }
-        UserDefaults.standard.removeObject(forKey: "audiobook-\(audiobook.id.uuidString)-bookmarks")
-        UserDefaults.standard.removeObject(forKey: "audiobook-\(audiobook.id.uuidString)-speed")
-        UserDefaults.standard.removeObject(forKey: "audiobook-\(audiobook.id.uuidString)-favorite")
-        UserDefaults.standard.removeObject(forKey: "audiobook-\(audiobook.id.uuidString)-shelf")
-        UserDefaults.standard.removeObject(forKey: "audiobook-\(audiobook.id.uuidString)-last-played")
+        AudiobookStore.removeAllMetadata(for: audiobook)
     }
 
     private func silentWAVData(duration: TimeInterval, sampleRate: UInt32 = 8_000) -> Data {

@@ -63,12 +63,27 @@ enum ImportedBookStore {
         try data.write(to: libraryURL, options: .atomic)
     }
 
+    /// True for a plain file name that cannot point outside Folio's folders.
+    nonisolated static func isSafeFileName(_ name: String) -> Bool {
+        !name.isEmpty
+            && name != "."
+            && name != ".."
+            && !name.contains("/")
+            && !name.contains("\\")
+            && !name.contains("\0")
+    }
+
+    static func clearCoverCaches() {
+        coverCache.removeAllObjects()
+        imageCache.removeAllObjects()
+    }
+
     static func removeImportedFiles(for book: Book) throws {
-        if let fileName = book.fileName {
+        if let fileName = book.fileName, isSafeFileName(fileName) {
             try removeIfPresent(booksDirectory.appending(path: fileName))
         }
 
-        if let coverFileName = book.coverFileName {
+        if let coverFileName = book.coverFileName, isSafeFileName(coverFileName) {
             try removeIfPresent(coversDirectory.appending(path: coverFileName))
         }
         coverCache.removeObject(forKey: book.id.uuidString as NSString)

@@ -25,6 +25,37 @@ struct EPUBReaderView: View {
     }
 
     var body: some View {
+        ReaderCompanionLayout(isEnabled: settings.usesCompanionScreen && model.navigator != nil) {
+            readerColumn
+        } panel: {
+            companionPanel
+        }
+        .background(settings.theme.backgroundColor.ignoresSafeArea())
+        .preferredColorScheme(settings.theme == .dark ? .dark : .light)
+        .sheet(item: $editingHighlight) { highlight in
+            HighlightNoteEditor(highlight: highlight) { note, color in
+                highlights.update(highlight, note: note, color: color)
+            }
+        }
+        .onReceive(highlights.$highlights) { savedHighlights in
+            model.applyHighlights(savedHighlights)
+        }
+        .hingeTurnsPage(
+            isEnabled: !showsMenu && model.navigator != nil && model.currentProgress < 0.999,
+            turnForward: {
+                Task { await model.advanceForward() }
+            }
+        )
+        .task {
+            model.onHighlightActivated = { highlightID in
+                editingHighlight = highlights.highlights.first { $0.id.uuidString == highlightID }
+            }
+            await model.load()
+            model.applyHighlights(highlights.highlights)
+        }
+    }
+
+    private var readerColumn: some View {
         Group {
             if let navigator = model.navigator {
                 GeometryReader { geometry in
@@ -71,6 +102,7 @@ struct EPUBReaderView: View {
                     supportsPublisherStyles: true,
                     supportsHighlights: true,
                     chapters: model.chapters,
+                    currentChapterID: model.currentChapterID,
                     currentLocationTitle: model.currentLocationTitle,
                     progressFraction: model.currentProgress,
                     isCurrentLocationBookmarked: isCurrentLocationBookmarked,
@@ -110,28 +142,28 @@ struct EPUBReaderView: View {
                 )
             }
         }
-        .preferredColorScheme(settings.theme == .dark ? .dark : .light)
-        .sheet(item: $editingHighlight) { highlight in
-            HighlightNoteEditor(highlight: highlight) { note, color in
-                highlights.update(highlight, note: note, color: color)
-            }
-        }
-        .onReceive(highlights.$highlights) { savedHighlights in
-            model.applyHighlights(savedHighlights)
-        }
-        .hingeTurnsPage(
-            isEnabled: !showsMenu && model.navigator != nil && model.currentProgress < 0.999,
-            turnForward: {
-                Task { await model.advanceForward() }
-            }
+    }
+
+    /// Contents, bookmarks, and highlights on the Duo's second screen.
+    /// Choosing an entry moves the book without closing the panel.
+    private var companionPanel: some View {
+        ReaderCompanionPanel(
+            settings: settings,
+            bookmarks: bookmarks,
+            highlights: highlights,
+            supportsHighlights: true,
+            chapters: model.chapters,
+            currentChapterID: model.currentChapterID,
+            currentLocationTitle: model.chapters.first { $0.id == model.currentChapterID }?.title
+                ?? model.currentLocationTitle,
+            progressFraction: model.currentProgress,
+            isCurrentLocationBookmarked: isCurrentLocationBookmarked,
+            selectChapter: { chapter in Task { await model.go(toChapter: chapter.id) } },
+            selectBookmark: { bookmark in Task { await model.go(to: bookmark) } },
+            toggleCurrentBookmark: toggleCurrentBookmark,
+            selectHighlight: { highlight in Task { await model.go(to: highlight) } },
+            editHighlight: { highlight in editingHighlight = highlight }
         )
-        .task {
-            model.onHighlightActivated = { highlightID in
-                editingHighlight = highlights.highlights.first { $0.id.uuidString == highlightID }
-            }
-            await model.load()
-            model.applyHighlights(highlights.highlights)
-        }
     }
 
     private var isCurrentLocationBookmarked: Bool {
@@ -171,11 +203,15 @@ final class EPUBReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegate {
     @Published private(set) var currentLocationTitle = "Current location"
     @Published private(set) var currentProgress = 0.0
     @Published private(set) var currentChapterProgress = 0.0
+    @Published private(set) var currentChapterID: String?
 
     private let book: Book
     private let settings: ReaderSettings
     private var isLoading = false
     private var chapterLinks: [String: ReadiumShared.Link] = [:]
+    /// Contents entries in order, with the reading-order resource each points into.
+    private var chapterResources: [(id: String, resourceIndex: Int)] = []
+    private var readingOrder: [ReadiumShared.Link] = []
     private let highlightDecorationGroup = "highlights"
     var onHighlightActivated: ((String) -> Void)?
 
@@ -200,17 +236,21 @@ final class EPUBReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegate {
 
             let publication = try await ReadiumService.shared.openPublication(at: fileURL)
             let tableOfContents = (try? await publication.tableOfContents().get()) ?? []
+            readingOrder = publication.readingOrder
             prepareChapters(from: tableOfContents)
             let initialLocation = EPUBProgressStore.load(for: book.id)
+            // Matches what EPUBNavigatorContainer submits on first layout, so
+            // the navigator doesn't reload the book right after opening it.
             let preferences = EPUBPreferences(
                 columnCount: .auto,
+                columnGap: 0,
                 fontFamily: settings.readiumFont,
                 fontSize: settings.fontScale,
                 lineHeight: settings.lineHeight,
                 pageMargins: settings.pageMargins,
                 publisherStyles: settings.usesPublisherStyles,
                 scroll: false,
-                spread: .auto,
+                spread: publication.epubSpread(showsTwoPages: false),
                 theme: settings.theme.readiumTheme
             )
 
@@ -242,6 +282,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegate {
     func navigator(_ navigator: Navigator, locationDidChange locator: Locator) {
         EPUBProgressStore.save(locator, for: book.id)
         updateCurrentLocation(locator)
+        NotificationCenter.default.post(name: .folioEPUBLocationDidChange, object: navigator)
     }
 
     func navigator(_ navigator: Navigator, presentError error: NavigatorError) {
@@ -318,6 +359,22 @@ final class EPUBReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegate {
         add(links, depth: 0)
         chapters = newChapters
         chapterLinks = newChapterLinks
+        chapterResources = newChapters.compactMap { chapter in
+            guard let link = newChapterLinks[chapter.id],
+                  let index = readingOrder.firstIndexWithHREF(link.url())
+            else { return nil }
+            return (chapter.id, index)
+        }
+    }
+
+    /// The contents entry for a location: the first entry in the same resource,
+    /// or else the last entry before it (for chapters split across files).
+    private func chapterID(for locator: Locator) -> String? {
+        guard let current = readingOrder.firstIndexWithHREF(locator.href) else { return currentChapterID }
+        if let match = chapterResources.first(where: { $0.resourceIndex == current }) {
+            return match.id
+        }
+        return chapterResources.last(where: { $0.resourceIndex < current })?.id
     }
 
     private func updateCurrentLocation(_ locator: Locator?) {
@@ -325,6 +382,7 @@ final class EPUBReaderModel: NSObject, ObservableObject, EPUBNavigatorDelegate {
         currentLocationJSON = try? locator.jsonString()
         currentProgress = min(1, max(0, locator.locations.totalProgression ?? currentProgress))
         currentChapterProgress = min(1, max(0, locator.locations.progression ?? currentChapterProgress))
+        currentChapterID = chapterID(for: locator)
 
         if let title = locator.title, !title.isEmpty {
             currentLocationTitle = title

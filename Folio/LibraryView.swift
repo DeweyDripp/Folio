@@ -11,7 +11,7 @@ struct LibraryView: View {
     @State private var isLoadingLibrary = true
     @State private var isShowingImporter = false
     @State private var isShowingAudiobookImporter = false
-    @State private var audiobooks: [Audiobook] = []
+    @ObservedObject private var audiobookLibrary = AudiobookLibrary.shared
     @State private var isImporting = false
     @State private var presentedError: LibraryError?
     @State private var bookToEdit: Book?
@@ -119,7 +119,7 @@ struct LibraryView: View {
                     }
 
                     NavigationLink {
-                        AudiobooksLibraryView(audiobooks: audiobooks)
+                        AudiobooksLibraryView()
                     } label: {
                         Label("Audiobooks", systemImage: "headphones")
                     }
@@ -181,7 +181,7 @@ struct LibraryView: View {
             }
             .task {
                 loadLibrary()
-                audiobooks = (try? AudiobookStore.load()) ?? []
+                audiobookLibrary.loadIfNeeded()
                 if let message = readingProgress.errorMessage {
                     presentedError = LibraryError(title: "Couldn’t Load Progress", message: message)
                     readingProgress.clearError()
@@ -343,7 +343,7 @@ struct LibraryView: View {
             guard !urls.isEmpty else { return }
             let id = UUID()
             var chapters: [AudiobookChapter] = []
-            var seenFingerprints = LibraryImportValidator.existingAudiobookFingerprints(in: audiobooks)
+            var seenFingerprints = LibraryImportValidator.existingAudiobookFingerprints(in: audiobookLibrary.audiobooks)
             for (index, url) in urls.enumerated() {
                 let didStart = url.startAccessingSecurityScopedResource()
                 defer { if didStart { url.stopAccessingSecurityScopedResource() } }
@@ -366,7 +366,7 @@ struct LibraryView: View {
                 artwork = try? await item.load(.dataValue)
             }
             let audiobook = Audiobook(id: id, title: urls.first!.deletingLastPathComponent().lastPathComponent, author: "Audiobook", chapters: chapters, importedAt: Date(), coverData: artwork)
-            var updated = audiobooks; updated.insert(audiobook, at: 0); try AudiobookStore.save(updated); audiobooks = updated
+            try audiobookLibrary.insert(audiobook)
         } catch {
             for fileName in copiedFileNames {
                 try? FileManager.default.removeItem(at: AudiobookStore.audioDirectory.appending(path: fileName))
